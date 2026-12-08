@@ -14,7 +14,6 @@ import pandas as pd
 from ase.data.data_config import LLM_STEER_INSTRUCT_REPO, get_short_model_name
 from ase.evaluation.persona_judge import JUDGE_MODEL, judge_coherence
 from ase.inference_utils import generate_with_basemodel
-from ase.evaluation.ifeval_evaluation import test_instruction_following_loose
 from ase.steering.steering_base import PromptSteeringImitationData
 from ase.tokenization_utils import compute_last_input_token_index, compute_last_system_token_index, create_prompt_and_answer
 
@@ -74,6 +73,8 @@ def evaluate_prompt_instruction_on_llm_steer_augmented_format_data(model_name: s
     Evaluate instruction-following using ifeval scripts and evaluate coherence using LLM-as-a-judge approach from persona vectors. 
     To generate we use a similar setup as in llm-instruction-steer (max token set to 2048, greedy search).
     """
+    from ase.evaluation.ifeval_evaluation import test_instruction_following_loose
+
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     model = AutoModelForCausalLM.from_pretrained(model_name).to(device)
     data = load_llm_steer_instruct_format_data()

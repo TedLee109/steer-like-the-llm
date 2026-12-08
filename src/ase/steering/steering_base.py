@@ -59,6 +59,7 @@ class SteeringTrainingArguments:
     max_gradient_norm: Optional[float] = None
     data_shuffle_seed: int = 123
     loss_specification: LossSpecification = field(default_factory=LossSpecification)
+    checkpoint_epochs: tuple[int, ...] = ()
 
 
 @dataclass
@@ -191,9 +192,31 @@ class SteeredModelBase(abc.ABC):
         self,
         data: PromptSteeringImitationData,
         training_args: SteeringTrainingArguments = SteeringTrainingArguments(),
+        checkpoint_dir_prefix: Optional[str] = None,
     ):
+        # The base LLM is fixed during activation steering. Keeping its weights
+        # trainable builds unnecessary parameter gradients and exhausts 11 GiB GPUs.
+        self.model.requires_grad_(False)
         self.train()
         model_was_training = self.model.training
+        def save_epoch_checkpoint(epoch, losses, optimizer, lr_scheduler):
+            if epoch not in training_args.checkpoint_epochs:
+                return
+            if checkpoint_dir_prefix is None:
+                raise ValueError("checkpoint_dir_prefix is required when checkpoint_epochs is set")
+            checkpoint_dir = f"{checkpoint_dir_prefix}_epoch_{epoch}"
+            self.save(checkpoint_dir)
+            torch.save(
+                {
+                    "completed_epochs": epoch,
+                    "losses": losses,
+                    "optimizer": optimizer.state_dict(),
+                    "lr_scheduler": lr_scheduler.state_dict(),
+                    "torch_rng_state": torch.get_rng_state(),
+                },
+                os.path.join(checkpoint_dir, "training_state.pt"),
+            )
+            print(f"Saved epoch {epoch} checkpoint: {checkpoint_dir}", flush=True)
         stats = train_steering_modules(
             data,
             self.intervened_model,
@@ -204,6 +227,7 @@ class SteeredModelBase(abc.ABC):
             logging_hook=self.info_to_log_during_training,
             loss_specification=training_args.loss_specification,
             steering_location=self.config.steering_location,
+            epoch_end_callback=save_epoch_checkpoint,
         )
         
         self._training_stats = stats
@@ -382,7 +406,8 @@ def train_steering_modules(
     padding_side: Optional[str] = None,
     logging_hook = None,
     steering_location: Literal["question_and_answer", "answer_only"] = "answer_only",
-    loss_specification: LossSpecification = LossSpecification()
+    loss_specification: LossSpecification = LossSpecification(),
+    epoch_end_callback = None,
     ):
     """
     Train steering modules on text inputs with binary labels.
@@ -473,6 +498,8 @@ def train_steering_modules(
         if epoch_loss < training_args.convergence_threshold:
             converged = True
         epoch_losses.append(epoch_loss)
+        if epoch_end_callback is not None:
+            epoch_end_callback(epoch + 1, list(epoch_losses), optimizer, lr_scheduler)
     progress_bar.close()
     return {"losses": epoch_losses}
 

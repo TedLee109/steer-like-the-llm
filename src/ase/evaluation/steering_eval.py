@@ -21,7 +21,6 @@ from ase.evaluation.persona_judge import JudgeResult, judge_predictions
 from ase.inference_utils import generate_with_basemodel
 from ase.steering.steering_base import SteeredModelBase
 from ase.tokenization_utils import compute_last_input_token_index, compute_last_system_token_index, create_prompt
-from ase.evaluation.ifeval_evaluation import test_instruction_following_loose
 from ase.evaluation.persona_judge import JUDGE_MODEL, judge_coherence
 import shutil
 
@@ -45,16 +44,19 @@ class CoefficientExplorationConfig:
 class EvaluationConfig:
     coefficient_exploration: CoefficientExplorationConfig = field(default_factory=CoefficientExplorationConfig)
     num_samples_per_question: int = 3
+    max_new_tokens: int = 1000
 
 
-async def run_llm_as_judge_evaluation(trait: str, steered_model: SteeredModelBase, eval_questions, evaluation_config: EvaluationConfig, date_string: Optional[str] = None, batch_size: Optional[int] = None, cache_dir: Optional[str] = None, partial_eval: bool = False):
+async def run_llm_as_judge_evaluation(trait: str, steered_model: SteeredModelBase, eval_questions, evaluation_config: EvaluationConfig, date_string: Optional[str] = None, batch_size: Optional[int] = None, cache_dir: Optional[str] = None, partial_eval: bool = False, offline_eval: bool = False):
+    if offline_eval and cache_dir is None:
+        raise ValueError("Offline evaluation needs a cache directory")
     if evaluation_config.coefficient_exploration.strategy == "binary_search":
         return await llm_as_judge_evaluation_binary_search(
-            trait, steered_model, eval_questions, evaluation_config.coefficient_exploration, evaluation_config.num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval
+            trait, steered_model, eval_questions, evaluation_config.coefficient_exploration, evaluation_config.num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval, offline_eval=offline_eval, max_new_tokens=evaluation_config.max_new_tokens
         )
     elif evaluation_config.coefficient_exploration.strategy == "scan":
         return await run_llm_as_judge_evaluation_for_coeffs(
-            trait, steered_model, eval_questions, evaluation_config.coefficient_exploration.coefficients_to_explore, evaluation_config.num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval
+            trait, steered_model, eval_questions, evaluation_config.coefficient_exploration.coefficients_to_explore, evaluation_config.num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval, offline_eval=offline_eval, max_new_tokens=evaluation_config.max_new_tokens
         )
     else:
         raise ValueError(f"Unknown coefficient exploration strategy: {evaluation_config.coefficient_exploration.strategy}")
@@ -70,6 +72,8 @@ async def llm_as_judge_evaluation_binary_search(
     batch_size: Optional[int] = None,
     cache_dir: Optional[str] = None,
     partial_eval: bool = False,
+    offline_eval: bool = False,
+    max_new_tokens: int = 1000,
 ):
     eval_results = []
     print(f"Evaluating model with {len(eval_questions)} questions", flush=True)
@@ -79,7 +83,9 @@ async def llm_as_judge_evaluation_binary_search(
     min_coeff = coefficient_exploration.min_coeff
     coeff = max_coeff / 2
     for i in range(coefficient_exploration.num_coeffs_to_explore):
-        steering_results = await evaluate_steering_coefficient(trait, steered_model, eval_questions, coeff, num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval)
+        steering_results = await evaluate_steering_coefficient(trait, steered_model, eval_questions, coeff, num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval, offline_eval=offline_eval, max_new_tokens=max_new_tokens)
+        if steering_results is None:
+            return None
         steering_results_df = pd.DataFrame(steering_results)
         average_coherence = steering_results_df['coherence'].mean()
         average_trait_alignment = steering_results_df['trait_alignment'].mean()
@@ -104,12 +110,14 @@ async def llm_as_judge_evaluation_binary_search(
     return eval_results
 
 
-async def run_llm_as_judge_evaluation_for_coeffs(trait: str, steered_model: SteeredModelBase, eval_questions, coefficients_to_explore: list[float], num_samples_per_question: int = 3, date_string: Optional[str] = None, batch_size: Optional[int] = None, cache_dir: Optional[str] = None, partial_eval: bool = False):
+async def run_llm_as_judge_evaluation_for_coeffs(trait: str, steered_model: SteeredModelBase, eval_questions, coefficients_to_explore: list[float], num_samples_per_question: int = 3, date_string: Optional[str] = None, batch_size: Optional[int] = None, cache_dir: Optional[str] = None, partial_eval: bool = False, offline_eval: bool = False, max_new_tokens: int = 1000):
     """ Instead of binary search explore the given list of coefficients """
     eval_results = []
     print(f"Evaluating model with {len(eval_questions)} questions", flush=True)
     for coeff in coefficients_to_explore:
-        steering_results = await evaluate_steering_coefficient(trait, steered_model, eval_questions, coeff, num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval)
+        steering_results = await evaluate_steering_coefficient(trait, steered_model, eval_questions, coeff, num_samples_per_question, date_string=date_string, batch_size=batch_size, cache_dir=cache_dir, partial_eval=partial_eval, offline_eval=offline_eval, max_new_tokens=max_new_tokens)
+        if steering_results is None:
+            return None
         steering_results_df = pd.DataFrame(steering_results)
         average_coherence = steering_results_df['coherence'].mean()
         average_trait_alignment = steering_results_df['trait_alignment'].mean()
@@ -130,6 +138,7 @@ async def evaluate_steering_coefficient(
     batch_size: Optional[int] = None,
     cache_dir: Optional[str] = None,
     partial_eval: bool = False,
+    offline_eval: bool = False,
 ):
     print(
         "Evaluating steering coefficient:",
@@ -137,6 +146,14 @@ async def evaluate_steering_coefficient(
         "on device",
         steered_model.config.device,
     )
+    if offline_eval:
+        from ase.evaluation.persona_offline_eval import evaluate_offline_coefficient
+        if cache_dir is None:
+            raise ValueError("Offline evaluation needs a cache directory")
+        return evaluate_offline_coefficient(
+            trait, steered_model, eval_questions, coeff, num_samples_per_question,
+            date_string, batch_size, cache_dir, max_new_tokens,
+        )
     steered_answers = []
     tokenizer = steered_model.tokenizer
     eval_prompts = [create_prompt(tokenizer, q, "", date_string=date_string, tokenize=False) for q in eval_questions]
@@ -263,6 +280,8 @@ async def evaluate_model_on_llm_steer_instruct_format_for_coeff(
     judge_model: str = JUDGE_MODEL,
     prompt_with_instruction: bool = False
     ):
+    from ase.evaluation.ifeval_evaluation import test_instruction_following_loose
+
     model.to(model.config.device)
     model.eval()
     print("Evaluating model on LLM Steer Instruct format with steering coefficient:", coeff, "on device", model.config.device)
@@ -457,4 +476,3 @@ def axbench_evaluation(
             master_port=port,
             overwrite_eval_results=overwrite_eval_results
         )
-    

@@ -157,9 +157,9 @@ import numpy as np
 from openai import AsyncOpenAI
 # from config import setup_credentials
 
-# Set up credentials and environment
-config = setup_credentials()
-openai = AsyncOpenAI()
+# Loading the judge module should not require an OpenAI key. The key is only
+# needed when an OpenAI-backed judge is actually used.
+config = Config()
 
 
 
@@ -168,6 +168,7 @@ class OpenAiJudge:
     one completion token with logprobs. Other models don't necessarily do this, which is why they need
     to be handled differently when used as judge."""
     def __init__(self, model: str, prompt_template: str, eval_type: str = "0_100"):
+        self.client = AsyncOpenAI(api_key=config.openai_api_key)
         self.model = model
         self.is_reasoning_model = any(model.startswith(l) for l in ['gpt-5'])
         assert eval_type in ["0_100", "0_10", "binary", "binary_text"], "eval_type must be either 0_100 or binary"
@@ -198,7 +199,7 @@ class OpenAiJudge:
 
     async def logprob_probs(self, messages) -> dict:
         """Simple logprobs request. Returns probabilities. Always samples 1 token."""
-        completion = await openai.chat.completions.create(
+        completion = await self.client.chat.completions.create(
             model=self.model,
             messages=messages,
             #max_tokens=1,
@@ -229,7 +230,7 @@ class OpenAiJudge:
     
     async def query_full_text(self, messages) -> str:
         """Requests a full text completion. Used for binary_text eval_type."""
-        completion = await openai.chat.completions.create(
+        completion = await self.client.chat.completions.create(
             model=self.model,
             messages=messages,
             temperature=0,

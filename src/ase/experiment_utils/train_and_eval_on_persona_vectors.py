@@ -58,9 +58,20 @@ async def run_train_and_eval_on_persona_vectors(
     eval_batch_size: Optional[int] = None,
     partial_eval: bool = False,
     target_prompt_coherence: bool = False,
+    offline_eval: bool = False,
+    eval_num_samples: Optional[int] = None,
+    eval_num_coefficients: Optional[int] = None,
+    eval_max_coefficient: Optional[float] = None,
+    eval_max_new_tokens: int = 1000,
+    eval_question_limit: Optional[int] = None,
 ):
 
-    model, tokenizer = load_model_and_tokenizer(model_name, dtype=torch.bfloat16 if _is_large_model(model_name) else torch.float32)
+    if model_name == "meta-llama/Llama-3.2-3B-Instruct" and torch.cuda.is_available():
+        # RTX 2080 Ti has 11 GiB VRAM and does not support bfloat16.
+        model_dtype = torch.float16
+    else:
+        model_dtype = torch.bfloat16 if _is_large_model(model_name) else torch.float32
+    model, tokenizer = load_model_and_tokenizer(model_name, dtype=model_dtype)
 
     data_per_trait = load_data_per_trait(
         traits,
@@ -78,7 +89,14 @@ async def run_train_and_eval_on_persona_vectors(
             # coefficients_to_explore=[0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6],
         ),
         num_samples_per_question=1 if quick_test else 10,
+        max_new_tokens=eval_max_new_tokens,
     )
+    if eval_num_samples is not None:
+        evaluation_config.num_samples_per_question = eval_num_samples
+    if eval_num_coefficients is not None:
+        evaluation_config.coefficient_exploration.num_coeffs_to_explore = eval_num_coefficients
+    if eval_max_coefficient is not None:
+        evaluation_config.coefficient_exploration.max_coeff = eval_max_coefficient
 
     print(f"[Worker ID {worker_id} ({num_workers} in total)] Starting training and evaluations for model: {model_name}")
     model_configs_worker = model_configs[worker_id::num_workers]
@@ -91,6 +109,10 @@ async def run_train_and_eval_on_persona_vectors(
         for run_idx in range(num_runs):
             for config_name, model_config in model_configs_worker:
                 eval_questions = data_per_trait[trait]["eval_questions"]
+                if eval_question_limit is not None:
+                    if eval_question_limit < 1:
+                        raise ValueError("eval_question_limit must be positive")
+                    eval_questions = eval_questions[:eval_question_limit]
                 output_dir_fn = model_config["output_dir_fn"]
                 output_dir = output_dir_fn(trait, model_name, config_name, continuous_steering_coeffs=bool(continuous_steering_coeffs), run_idx=run_idx, quick_test=quick_test)
                 if target_prompt_coherence:
@@ -157,7 +179,8 @@ async def run_train_and_eval_on_persona_vectors(
                         quick_test=quick_test,
                         date_string=date_string,
                         eval_batch_size=eval_batch_size,
-                        partial_eval=partial_eval
+                        partial_eval=partial_eval,
+                        offline_eval=offline_eval,
                     )
                     if result is not None:
                         steered_model = result.get("steered_model")

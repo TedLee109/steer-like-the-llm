@@ -22,6 +22,7 @@ from ase.steering.steering_base import (
 
 @dataclass
 class FocusedSteeredModelConfig(SteeredModelConfig):
+    steering_rank: int = 1
     use_location_bias: bool = True
     dtype: torch.dtype = torch.float32
     location_activation_fn: Literal["relu", "sigmoid", "leaky_relu"] = "relu"
@@ -36,6 +37,7 @@ class FocusedSteeredModelConfig(SteeredModelConfig):
         base_dict = super().to_dict()
         base_dict.update(
             {
+                "steering_rank": self.steering_rank,
                 "use_location_bias": self.use_location_bias,
                 "dtype": str(self.dtype),
                 "location_activation_fn": self.location_activation_fn,
@@ -83,10 +85,20 @@ class FocusedSteeringModule(SteeringIntervention):
     def __init__(self, config: FocusedSteeredModelConfig, embed_dim: int):
         super().__init__()
         self.config = config
-
-        self.steering_proj = torch.nn.Linear(
-            embed_dim, 1, bias=False, dtype=config.dtype
-        )
+        if config.steering_rank == 1:
+            self.steering_proj = torch.nn.Linear(
+                embed_dim, 1, bias=False, dtype=config.dtype
+            )
+        elif config.steering_rank == 2:
+            # A^T: R^d -> R^2; B: R^2 -> R^d. No bias keeps z = BA^T h_t.
+            self.steering_down = torch.nn.Linear(
+                embed_dim, 2, bias=False, dtype=config.dtype
+            )
+            self.steering_up = torch.nn.Linear(
+                2, embed_dim, bias=False, dtype=config.dtype
+            )
+        else:
+            raise ValueError("steering_rank must be 1 or 2")
         self.steering_location_fit_proj = torch.nn.Linear(
             embed_dim, 1, bias=config.use_location_bias, dtype=config.dtype
         )
@@ -147,7 +159,6 @@ class FocusedSteeringModule(SteeringIntervention):
             self.config.steering_location,
         )
         hidden_states_dtype = hidden_states.dtype
-        steering_vector = self.steering_proj.weight.squeeze()
         hidden_states = hidden_states.to(dtype=self.config.dtype)  # TODO: why detach?
         # Intuition: compute whether this is a good location to apply steering
         location_fit = self.location_activation_fn(
@@ -166,24 +177,25 @@ class FocusedSteeringModule(SteeringIntervention):
 
         steering_coefficients = desired_concept_presence * location_fit
 
-        if max_seq_len == 1:  # generation time case
-            new_hidden_states = hidden_states + einops.einsum(
+        # Mask out input tokens; at generation time the mask already covers the
+        # single new token through location_fit.
+        steering_coefficients = torch.where(
+            steering_mask,
+            steering_coefficients,
+            torch.zeros_like(steering_coefficients),
+        )
+        if self.config.steering_rank == 1:
+            steering_vector = self.steering_proj.weight.squeeze()
+            steering_delta = einops.einsum(
                 steering_coefficients.squeeze(-1),
                 steering_vector,
                 "batch seq, embed_dim -> batch seq embed_dim",
             )
         else:
-            # Mask out steering for input tokens
-            steering_coefficients = torch.where(
-                steering_mask,
-                steering_coefficients,
-                torch.zeros_like(steering_coefficients),
+            steering_delta = steering_coefficients * self.steering_up(
+                self.steering_down(hidden_states)
             )
-            new_hidden_states = hidden_states + einops.einsum(
-                steering_coefficients.squeeze(-1),
-                steering_vector,
-                "batch seq, embed_dim -> batch seq embed_dim",
-            )
+        new_hidden_states = hidden_states + steering_delta
 
         # During training we compute a regularization loss to encourage the location_fit to sum to at least 1 over the sequence
         reg_loss = None
@@ -261,6 +273,11 @@ class FocusedSteeredModel(SteeredModelBase):
             info["biases"] = [round(bias.item(), 4) for bias in biases]
         steering_vector_norms = [
             torch.norm(module.steering_proj.weight).item()
+            if self.config.steering_rank == 1
+            else torch.sqrt(torch.sum(
+                (module.steering_up.weight.T @ module.steering_up.weight)
+                * (module.steering_down.weight @ module.steering_down.weight.T)
+            )).item()
             for module in steering_modules
         ]
         info["steering_vector_norms"] = [

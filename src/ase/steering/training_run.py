@@ -40,6 +40,7 @@ async def psteering_imitation_train_and_evaluate(
     date_string: Optional[str] = None,
     eval_batch_size: Optional[int] = None,
     partial_eval: bool = False,
+    offline_eval: bool = False,
 ):
     if quick_test:
         evaluation_config.coefficient_exploration.num_coeffs_to_explore = 2
@@ -69,11 +70,11 @@ async def psteering_imitation_train_and_evaluate(
     if evaluate:
         evaluate_for_default_target_coherence = evaluation_config.coefficient_exploration.coherence_threshold == EvaluationConfig().coefficient_exploration.coherence_threshold
 
-        if evaluation_config.coefficient_exploration.strategy == "binary_search" and (Path(output_dir) / "eval_results.json").exists():
+        if not offline_eval and evaluation_config.coefficient_exploration.strategy == "binary_search" and (Path(output_dir) / "eval_results.json").exists():
             update_steering_coeff_bounds(output_dir, evaluation_config)      
                       
         eval_results = await run_llm_as_judge_evaluation(
-            trait, steered_model, eval_questions, evaluation_config=evaluation_config, date_string=date_string, batch_size=eval_batch_size, cache_dir=str(Path(output_dir)/ "eval_cache"), partial_eval=partial_eval
+            trait, steered_model, eval_questions, evaluation_config=evaluation_config, date_string=date_string, batch_size=eval_batch_size, cache_dir=str(Path(output_dir)/ "eval_cache"), partial_eval=partial_eval, offline_eval=offline_eval
         )
         if eval_results is None:
             eval_results = []
@@ -153,7 +154,8 @@ def psteering_imitation_train(
     training_args.loss_specification.average_psi_before_training = average_psi_loss_before_training
     steered_model.fit(
         data=training_data,
-        training_args=training_args
+        training_args=training_args,
+        checkpoint_dir_prefix=output_dir,
     )
     print("Model training complete.")
     print("Training stats:", steered_model.training_stats)
@@ -215,5 +217,3 @@ def psteering_imitation_train(
         "steered_model": steered_model,
     }
     
-
-

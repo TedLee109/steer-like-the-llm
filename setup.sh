@@ -5,6 +5,17 @@
 
 set -euo pipefail
 
+PERSONA_ONLY=0
+case "${1:-}" in
+    --persona-only) PERSONA_ONLY=1 ;;
+    "") ;;
+    *) echo "Usage: bash setup.sh [--persona-only]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+    echo "Usage: bash setup.sh [--persona-only]" >&2
+    exit 2
+fi
+
 # Pick a Python >= 3.12 interpreter (prefer python3.12 explicitly).
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
@@ -49,7 +60,11 @@ fi
 TORCH_VERSION=2.8.0
 TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
 pip install --no-cache-dir --index-url "$TORCH_INDEX_URL" --extra-index-url https://pypi.org/simple "torch==${TORCH_VERSION}"
-pip install -e .
+if [ "$PERSONA_ONLY" -eq 1 ]; then
+    python -m pip install -e .
+else
+    python -m pip install -e '.[upstream]'
+fi
 
 echo "ASE_DATA_DIR is set to $ASE_DATA_DIR"
 mkdir -p "$ASE_DATA_DIR"
@@ -60,6 +75,11 @@ if [ ! -d "persona_vectors" ]; then
     git -C persona_vectors checkout -b 5faebb1 5faebb1c94b60509acb2f118d8ae85ab3b522fb4
 else
     echo "persona_vectors repo already exists, skipping clone."
+fi
+
+if [ "$PERSONA_ONLY" -eq 1 ]; then
+    echo "Persona PSI environment installed; existing data and checkpoints preserved."
+    exit 0
 fi
 
 if [ ! -d "google-research/instruction_following_eval" ]; then

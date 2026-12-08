@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import json
+from pathlib import Path
 from typing import Optional
 from ase.data.data_config import PERSONA_VECTOR_REPO, get_short_model_name
 from transformers import AutoTokenizer, PreTrainedTokenizer
@@ -132,6 +133,12 @@ def load_persona_eval_dataset_for_trait(trait: str) -> list[str]:
     with open(eval_activations_filename, "r") as f:
         eval_activations_data = json.load(f)
     eval_questions = eval_activations_data["questions"]
+    extra_path = Path(__file__).resolve().parents[3] / "experiments/persona_vectors/extra_eval_questions.json"
+    if extra_path.exists():
+        extra_questions = json.loads(extra_path.read_text(encoding="utf-8")).get(trait, [])
+        if len(set(eval_questions + extra_questions)) != len(eval_questions) + len(extra_questions):
+            raise ValueError(f"Duplicate evaluation question for trait {trait}")
+        eval_questions = eval_questions + extra_questions
     return eval_questions
 
 
@@ -223,7 +230,6 @@ def compute_last_system_token_index_from_row(
     return compute_last_system_token_index(
         trait_instruction, tokenizer, date_string=date_string
     )
-
 
 
 
