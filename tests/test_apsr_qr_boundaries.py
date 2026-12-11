@@ -6,6 +6,23 @@ from ase.steering.steering_base import mse_on_aligned_activations
 
 
 class QRBoundaryTests(unittest.TestCase):
+    def test_rank1_still_adds_constant_vector(self):
+        config = FocusedSteeredModelConfig(
+            layers=[0], device="cpu", steering_rank=1,
+            steering_location="answer_only", use_location_bias=True,
+            use_steering_coeff_bias=False, regularization_coefficient=None,
+        )
+        module = FocusedSteeringModule(config, embed_dim=3)
+        with torch.no_grad():
+            module.steering_proj.weight.copy_(torch.tensor([[1., 2., 3.]]))
+            module.steering_location_fit_proj.weight.zero_()
+            module.steering_location_fit_proj.bias.fill_(1.)
+        h = torch.ones((1, 3, 3))
+        out = module(h, torch.tensor([0]), torch.tensor([1]), torch.tensor([0.5])).steered_output
+        expected = h.clone()
+        expected[:, 1:, :] += torch.tensor([0.5, 1., 1.5])
+        torch.testing.assert_close(out, expected)
+
     def test_question_response_and_cached_generation(self):
         config = FocusedSteeredModelConfig(
             layers=list(range(28)), steering_rank=1, device='cpu',

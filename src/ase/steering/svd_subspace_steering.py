@@ -90,4 +90,7 @@ class SVDSubspaceSteeredModel(SteeredModelBase):
         self._initial_basis = None
 
     def create_steering_module(self, layer_index):
-        return SVDSubspaceModule(self.config, get_hidden_size(self.model), self._initial_basis)
+        basis = self._initial_basis
+        if isinstance(basis, dict):
+            basis = basis[layer_index]
+        return SVDSubspaceModule(self.config, get_hidden_size(self.model), basis)

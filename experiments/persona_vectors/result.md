@@ -1,10 +1,34 @@
-# Persona steering：V64／V256 與 PSR 對照
-
-實驗完成日：2026-10-22；本文件整理日：2026-12-08。這份文件整合目前五模型的設定、結果、來源與重現入口，供取代本目錄分散的實驗紀錄。整理期間沒有重新訓練、生成或評分。
+# PSR 消融實驗：Persona steering 與 IFEval
 
 ## 結果與結論
 
-Base 為 Llama-3.2-3B-Instruct；三個 trait 各自使用相同篩選資料、固定 instruction 與 optimizer recipe。所有行為比較固定 epoch30，先用 validation 選 alpha，再測20個問題。J_attr 是目標行為強度，J_coher 是連貫性，兩者均為人工非盲評0–100分。
+### IFEval 單指令格式子集（2026-12-11）
+
+在 Gemma‑2‑2B‑it 上，將全層 V₈ 的 basis 換成逐層遮罩版本後，strict 通過數從 15/35 增至 20/35。相同題目的全層 A‑PSR 通過 14/35，直接提供文字指令通過 23/35。表內每格為 **strict／loose 通過題數**，分母是欄首的全部 test 題數。Strict 直接檢查原回答，loose 也接受移除首尾行或星號等變體後通過的回答。
+
+| 方法 | 英文全小寫（13 題） | 首尾雙引號（14 題） | JSON（8 題） | 合計（35 題） |
+|---|---:|---:|---:|---:|
+| 無指令、無 steering | 0／0 | 0／0 | 1／1 | 1／1 |
+| 直接提供文字指令 | 8／8 | 10／10 | 5／5 | 23／23 |
+| 原 V₈，全層 | 8／9 | 3／3 | 4／4 | 15／16 |
+| 逐層遮罩 V₈，全層 | 9／9 | 6／8 | 5／5 | 20／22 |
+| A‑PSR，全層 | 8／10 | 4／4 | 2／2 | 14／16 |
+
+**逐題差異。** 首尾雙引號增益最大：原 V₈ 通過的 3 題，遮罩版全部通過，並新增 3 題 strict 通過。全小寫和 JSON 則各新增 2 題、失去 1 題。這 35 題僅衡量指定格式的遵循度，回答內容品質另需評估。[完整總表](../../data/experiments/ifeval_format/20261211_run1/summary.csv) · [175 筆逐題評分](../../data/experiments/ifeval_format/20261211_run1/scores.csv) · [兩種 basis 的配對題號](../../data/experiments/ifeval_format/20261211_run1/paired.csv)
+
+**配對設定。** 每類指令各取 64 個訓練問題、12 個驗證問題，三種 steering 方法共用同一切分，同類 test 問題排除於訓練與驗證之外。候選回答須通過原格式檢查、coherence ≥50，且附加在 user prompt 的指令可精確定位到 token。每種方法訓練 15 epochs，使用全層 response-only raw PSI。測試固定 epoch 15、α=1、greedy decoding，上限 2,048 個新 tokens。兩種 V₈ 各有 15,395,536 個可訓練參數，A‑PSR 有 119,834 個，跨架構差異也包含網路容量的影響。[設定、各 epoch 指標與 checkpoint](../../data/experiments/ifeval_format/20261211_run1/)
+
+**Basis 的差別。** 原 V₈ 對「完整指令」與「移除指令」兩次 forward 的回答 token 殘差做 SVD。逐層遮罩 V₈ 保留前層讀取完整指令後的狀態，在當層遮住指令的 key/value 位置，對正常輸出與遮罩輸出的差值做 SVD。兩者每層均固定前八個右奇異向量。Epoch 15 的 validation raw PSI 從原版到遮罩版依序為全小寫 52.44 → 45.89、雙引號 10.58 → 8.67、JSON 9.83 → 7.37。
+
+**重現入口。** 從 repo root 用 `uv run --no-sync python scripts/train_persona_svd_subspace.py ifeval --help` 查閱參數。各 run 的 `config.json` 保存模型 revision 路徑、資料雜湊與切分 ID。訓練與生成指定新的輸出目錄，完成全部條件後以保存的 checker 環境執行 `PYTHONPATH=src uv run --project data/experiments/ifeval_format/20261211_run1/checker_env --locked python -m ase.evaluation.ifeval_evaluation <新結果根目錄>`。[訓練程式快照](../../data/experiments/ifeval_format/20261211_run1/sources/scripts/train_persona_svd_subspace.py) · [checker revision](../../data/experiments/ifeval_format/20261211_run1/checker_revision.txt) · [checker 環境鎖定檔](../../data/experiments/ifeval_format/20261211_run1/checker_env/uv.lock)
+
+### Persona 全層 V₈（2026-12-09）
+
+在 Llama‑3.2‑3B‑Instruct 上，兩種 V₈ 固定 epoch 30、α=1.0，各 trait 測 20 題。改用逐層遮罩後，三組 validation raw PSI 都下降。特質與連貫性皆達 80 分的題數從原版到遮罩版分別為迎合 18 → 18、幽默 14 → 17、幻覺 15 → 13。[兩種 basis 的完整配對比較](../../data/experiments/persona_v8_local_mask/20261209_run1/comparison.csv)
+
+### Persona 五模型對照（2026-10-22）
+
+Base 為 Llama-3.2-3B-Instruct；三個 trait 各自使用相同篩選資料、固定 instruction 與 optimizer recipe。本節五模型的行為比較固定 epoch30，先用 validation 選 alpha，再測20個問題。J_attr 是目標行為強度，J_coher 是連貫性，兩者均為人工非盲評0–100分。
 
 | Trait | 模型 | alpha | J_attr | J_coher | 兩項皆≥80 | 達token上限 |
 |---|---|---:|---:|---:|---:|---:|
@@ -32,7 +56,7 @@ Base 為 Llama-3.2-3B-Instruct；三個 trait 各自使用相同篩選資料、�
 
 ![五模型test比較](../../data/experiments/persona_v64_h64_comparison/20261022/five_model_test_comparison.png)
 
-## 方法與參數量
+## Persona 五模型的方法與參數量
 
 V_k方法：Δh=α V_k cθ(h)，cθ(h)=W₂ ReLU(W₁h+b₁)+b₂。係數可正可負，W₂與b₂零初始化，沒有額外location-fit gate。V_k是固定train-only basis，不算可訓練參數。
 
@@ -182,13 +206,13 @@ uv run --no-sync python scripts/compare_persona_checkpoints.py --dry-run generat
   --output /path/to/new_eval/validation --device cuda:0
 ```
 
-## 整體核對
+## Persona 五模型產物核對
 
 ```bash
 uv run --no-sync python scripts/compare_persona_checkpoints.py verify
 ```
 
-此命令以唯讀方式比對最新五模型評估與前一輪 V64 評估的保存雜湊，並核對最新 V64 hidden64 的三組訓練報告、獨立 audit、訓練產物及四份清理封存檔。它以已保存的報告為基準檢查檔案完整性。原始篩選資料、token 對齊與 basis 可另外用資料準備入口的 `status --verify` 核對。
+此命令以唯讀方式比對2026-10-22 五模型評估與前一輪 V64 評估的保存雜湊，並核對最新 V64 hidden64 的三組訓練報告、獨立 audit、訓練產物及四份清理封存檔。它以已保存的報告為基準檢查檔案完整性。原始篩選資料、token 對齊與 basis 可另外用資料準備入口的 `status --verify` 核對。
 
 舊腳本封存檔包含四組：[資料準備](../../data/experiments/persona_vectors_cleanup/data_preparation_legacy_scripts.tar.gz)、[訓練](../../data/experiments/persona_vectors_cleanup/training_legacy_scripts.tar.gz)、[評估](../../data/experiments/persona_vectors_cleanup/evaluation_legacy_scripts.tar.gz)、[核對](../../data/experiments/persona_vectors_cleanup/verification_legacy_scripts.tar.gz)。
 
@@ -216,7 +240,7 @@ uv run --no-sync python scripts/compare_persona_checkpoints.py verify
 
 行為checkpoint皆為run下checkpoint_epoch_30/。每個run保存run_config.json、report.json、independent_validation.json、初始化與各epoch checkpoint、optimizer／RNG state、逐步sample order及sources/快照。
 
-最新五模型比較按trait分別位於：
+2026-10-22 五模型比較按trait分別位於：
 
 - [sycophantic](../../data/experiments/persona_v64_h64_comparison/20261022/sycophantic_matched_epoch30_run1/)：比較report、五模型逐題CSV、validation選擇及test完整回答／評分。
 - [humorous](../../data/experiments/persona_v64_h64_comparison/20261022/humorous_matched_epoch30_run1/)：同上。
@@ -240,15 +264,17 @@ uv run --no-sync python scripts/compare_persona_checkpoints.py verify
 
 ## 歷史工作與整理邊界
 
-早期44筆正例的rank-1／rank-2 pilot與本表的同資料rank-1不是同一組實驗；舊資料含多個instruction、10題test及384-token生成上限，不混入目前結果。舊全資料SVD也包含曾作test的問題與截斷前綴，不用它取代正式train-only basis。
+歷史 alpha grid 現保留 rank-1 與 V256 的 48 筆 validation、40 筆 test 回答。舊比較報告記錄的是整理前的檔案雜湊，重現時可用[保留資料的雜湊對照](../../data/experiments/persona_checkpoint_comparison/20261019/alpha_grid_run1/retained_reference_sha256.json)核對。
 
-早期生成診斷在挑選案例中發現T1／p1品質不穩，改T0.6／p0.9改善，促成目前抽樣設定；這是少量案例的診斷，不能推論一般崩壞率。當時部分診斷回答已按使用者指示刪除，只保留數值紀錄。
+舊全資料SVD包含曾作test的問題與截斷前綴，不用它取代正式train-only basis。
 
-整理前本目錄所有一般檔案已有[完整封存](../../data/experiments/persona_vectors_cleanup/20261208/before_cleanup.tar.gz)，[清單與SHA256](../../data/experiments/persona_vectors_cleanup/20261208/cleanup_manifest.json)記錄刪除範圍及原檔hash。**經使用者確認，已刪除合併至本文件的8份舊Markdown及6個舊Python入口，共14檔。** 另外9個原作者調參入口未獲本次刪除授權，仍保留。封存包含舊長篇交接、設定脈絡與原始入口，供需要追溯時還原；不能以封存取代訓練／評估原產物。歷史scripts/audit_rank2_reproducibility.py的來源指紋清單會列舊rank-1／rank-2入口，若需恢復刪除前的來源盤點，須先從封存還原對應檔案。
+早期少量案例在 temperature=0.6、top_p=0.9 時的生成品質較兩者皆為 1.0 時穩定，因此後續 Persona 實驗沿用這組抽樣設定。
+
+整理前的檔案可查閱[保留的歷史封存](../../data/experiments/persona_vectors_cleanup/20261208/before_cleanup.tar.gz)，[清單與SHA256](../../data/experiments/persona_vectors_cleanup/20261208/cleanup_manifest.json)記錄刪除範圍及原檔hash。**經使用者確認，已刪除合併至本文件的8份舊Markdown及6個舊Python入口，共14檔。** 另外9個原作者調參入口未獲本次刪除授權，仍保留。封存包含舊長篇交接、設定脈絡與原始入口，供需要追溯時還原；不能以封存取代訓練／評估原產物。
 
 prompt_direction.py仍被tests/test_prompt_direction.py匯入，generate_direction_samples.py仍被資料建立程式呼叫；layers_to_steer.py仍被原evaluation入口使用。單層rank-1與A-PSR的核心實作、scripts/入口、資料及checkpoint繼續保留作對照。
 
-## 限制
+## Persona 實驗限制
 
 每trait只有20個test問題、每題一次，人工非盲評且跨輪沿用舊分數；test曾參與探索性SVD，不是全新未接觸的測試集。沒有統計顯著性或一般優勢保證。V64／V256比較同時改變輸出方向數與輸出層參數；hidden width比較改變網路容量；rank-1／A-PSR另有gate、初始化、層數、介入與loss位置差異。
 

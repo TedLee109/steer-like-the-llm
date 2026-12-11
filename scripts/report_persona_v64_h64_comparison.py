@@ -32,9 +32,12 @@ def main():
     for p, h in old['artifact_sha256'].items():
         assert sha(prior / p) == h, p
     if trait == 'sycophantic':
-        for p, h in old['reference_sha256'].items():
-            assert sha(Path(p)) == h
         source = prior.parent / 'alpha_grid_run1'
+        retained_manifest = source / 'retained_reference_sha256.json'
+        assert sha(retained_manifest) == '5fe99c8d707b1c180bd7aa21c52307e0764a931bebc1d15bad1bfe195685d3b7'
+        retained = json.loads(retained_manifest.read_text())
+        for p, h in old['reference_sha256'].items():
+            assert retained[p]['original'] == h and sha(Path(p)) == retained[p]['retained']
         old_metrics = old['test_metrics']
     elif trait == 'humorous':
         source = Path(old['matched_comparison']['reused_run'])

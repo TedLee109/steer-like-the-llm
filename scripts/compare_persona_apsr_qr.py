@@ -17,11 +17,10 @@ from prepare_sycophantic_subspace import read, sha, write_json
 
 PREP = Path('data/experiments/persona_sycophantic_subspace/20261019')
 TRIPLES = Path('data/experiments/persona_training_triplets_t06_p09/20261019/llama-3.2-3b/sycophantic')
-OLD = Path('data/experiments/persona_vectors_rank2_offline/llama-3.2-3b/psi')
+OLD = Path('data/experiments/persona_vectors_rank1_offline/llama-3.2-3b/psi')
 MODELS = {
     'apsr_qr': (FocusedSteeredModel, Path('/REQUIRES_EXPLICIT_CHECKPOINT')),
     'rank1': (FocusedSteeredModel, OLD / 'focused_rank1_30_1/sycophantic_epoch_30'),
-    'rank2': (FocusedSteeredModel, OLD / 'focused_rank2_30_1/sycophantic_epoch_30'),
     'svd256': (SVDSubspaceSteeredModel, PREP / 'training_k256_30ep_gpu_run1/checkpoint_epoch_30')}
 GRID = [1., 1.2, 1.4, 1.6, 1.8, 2.]
 
@@ -38,7 +37,7 @@ def main():
     parser.add_argument('--models', nargs='+', choices=list(MODELS), default=['apsr_qr'])
     parser.add_argument('--apsr-checkpoint', type=Path, required=True)
     parser.add_argument('--rank1-checkpoint', type=Path,
-                        help='Use a new rank-1 checkpoint; permits matched-data comparison without rerunning rank-2')
+                        help='Use a new rank-1 checkpoint; permits matched-data comparison')
     args = parser.parse_args()
     torch.set_num_threads(4)
     torch.cuda.set_device(args.device)
@@ -62,7 +61,6 @@ def main():
     config = json.loads((reference_run / 'run_config.json').read_text())
     trait = config['trait']
     if trait != 'sycophantic':
-        assert 'rank2' not in models
         assert 'rank1' not in models or args.rank1_checkpoint is not None
         assert 'svd256' not in models or args.svd_checkpoint is not None
     rows = read(args.triples_root / f'{args.phase}.jsonl')

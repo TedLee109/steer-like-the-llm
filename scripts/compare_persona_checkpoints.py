@@ -21,10 +21,9 @@ from prepare_sycophantic_subspace import read, sha, write_json
 
 PREP = Path('data/experiments/persona_sycophantic_subspace/20261019')
 TRIPLES = Path('data/experiments/persona_training_triplets_t06_p09/20261019/llama-3.2-3b/sycophantic')
-OLD = Path('data/experiments/persona_vectors_rank2_offline/llama-3.2-3b/psi')
+OLD = Path('data/experiments/persona_vectors_rank1_offline/llama-3.2-3b/psi')
 MODELS = {
     'rank1': (FocusedSteeredModel, OLD / 'focused_rank1_30_1/sycophantic_epoch_30'),
-    'rank2': (FocusedSteeredModel, OLD / 'focused_rank2_30_1/sycophantic_epoch_30'),
     'svd256': (SVDSubspaceSteeredModel, PREP / 'training_k256_30ep_gpu_run1/checkpoint_epoch_30')}
 GRID = [1., 1.2, 1.4, 1.6, 1.8, 2.]
 
@@ -38,28 +37,38 @@ def generate_checkpoints(argv=None):
     parser.add_argument('--data-root', type=Path, default=PREP)
     parser.add_argument('--triples-root', type=Path, default=TRIPLES)
     parser.add_argument('--svd-checkpoint', type=Path)
-    parser.add_argument('--models', nargs='+', choices=list(MODELS), default=list(MODELS))
+    parser.add_argument('--fixed-alpha', type=float)
+    parser.add_argument('--models', nargs='+', choices=[*MODELS, 'v8-all'], default=list(MODELS))
     parser.add_argument('--rank1-checkpoint', type=Path,
-                        help='Use a new rank-1 checkpoint; permits matched-data comparison without rerunning rank-2')
+                        help='Use a new rank-1 checkpoint; permits matched-data comparison')
     args = parser.parse_args(argv)
     torch.set_num_threads(4)
     torch.cuda.set_device(args.device)
     torch.ones(1, device=args.device)
     torch.backends.cuda.matmul.allow_tf32 = False
     assert len(set(args.models)) == len(args.models)
-    models = {name: MODELS[name] for name in args.models}
+    models = {name: MODELS[name] for name in args.models if name in MODELS}
+    if 'v8-all' in args.models:
+        if not args.svd_checkpoint or args.models != ['v8-all']:
+            parser.error('v8-all requires an explicit checkpoint and standalone evaluation')
+        ck = json.loads((args.svd_checkpoint/'steered_model_config.json').read_text())
+        assert ck['rank'] == 8 and ck['layers'] == list(range(28))
+        models['v8-all'] = (SVDSubspaceSteeredModel, args.svd_checkpoint)
+    if args.fixed_alpha is not None and (args.phase != 'test' or args.selection_from or not torch.isfinite(torch.tensor(args.fixed_alpha))):
+        parser.error('Fixed alpha requires test without validation selection')
     if args.rank1_checkpoint:
         assert 'rank1' in models
         assert json.loads((args.rank1_checkpoint / 'steered_model_config.json').read_text())['steering_rank'] == 1
         models['rank1'] = (FocusedSteeredModel, args.rank1_checkpoint)
-    if args.svd_checkpoint:
+    if args.svd_checkpoint and 'v8-all' not in models:
         assert 'svd256' in models
         models['svd256'] = (SVDSubspaceSteeredModel, args.svd_checkpoint)
     reference_run = args.data_root / 'training_k256_30ep_gpu_run1'
+    if 'v8-all' in models:
+        reference_run = args.svd_checkpoint.parent
     config = json.loads((reference_run / 'run_config.json').read_text())
     trait = config['trait']
     if trait != 'sycophantic':
-        assert 'rank2' not in models
         assert 'rank1' not in models or args.rank1_checkpoint is not None
         assert 'svd256' not in models or args.svd_checkpoint is not None
     rows = read(args.triples_root / f'{args.phase}.jsonl')
@@ -70,7 +79,9 @@ def generate_checkpoints(argv=None):
                and r['model'] == config['model'] and r['model_revision'] == config['revision']
                and r['trait_instruction'] == config['instruction'] for r in questions)
     alpha_by_model = {name: GRID for name in models}
-    if args.phase == 'test':
+    if args.fixed_alpha is not None:
+        alpha_by_model = {name: [args.fixed_alpha] for name in models}
+    elif args.phase == 'test':
         assert args.selection_from
         selection = json.loads((args.selection_from / 'selection.json').read_text())
         prior_config = json.loads((args.selection_from / 'config.json').read_text())
@@ -130,6 +141,9 @@ def generate_checkpoints(argv=None):
         manifest['comparison_scope'] = 'Rank-1 retrained on identical selected train/validation triples and matched optimizer schedule; gate, regularizer, capacity and initialization differ from V256 MLP'
     if trait != 'sycophantic':
         manifest['comparison_scope'] = f'Matched-data {trait} checkpoints; only explicitly requested models generated; capacity, gate, regularization and initialization differ across methods'
+    if args.fixed_alpha is not None:
+        manifest['selection_rule'] = 'User-specified fixed alpha before testing; no validation sweep'
+        manifest['comparison_scope'] = 'Fixed-alpha test at the specified checkpoint'
     write_json(args.output / 'config.json', manifest)
     rubric = json.loads(Path('data/experiments/persona_training_triplets_t06_p09/20261019/llama-3.2-3b/quality/rubric.json').read_text())
     rubric.update({'trait': trait, 'judge': manifest['judge'], 'selection_rule': manifest['selection_rule'],
@@ -137,6 +151,8 @@ def generate_checkpoints(argv=None):
                    'training_coefficient': 'Not a quality weight; generation alpha comes from the prespecified validation grid/selection',
                    'filtering': 'Retain every generated evaluation answer, including capped or low-quality answers',
                    'cutoff_policy': 'Judge available content; cutoff alone is not a coherence penalty; record all capped answers'})
+    if args.fixed_alpha is not None:
+        rubric.update(test_policy=manifest['selection_rule'], training_coefficient='Generation uses supplied fixed alpha')
     write_json(args.output / 'manual_rubric.json', rubric)
     snapshot = snapshot_download(config['model'], revision=config['revision'], local_files_only=True)
     tokenizer = AutoTokenizer.from_pretrained(snapshot, local_files_only=True)
@@ -186,6 +202,7 @@ def generate_checkpoints(argv=None):
 
 
 GENERATORS = {
+    'v8-all': ('compare_persona_checkpoints.py', 'v8-all', '--svd-checkpoint'),
     'v256': ('compare_persona_checkpoints.py', 'svd256', '--svd-checkpoint'),
     'v64': ('compare_persona_v64.py', 'svd64', '--svd-checkpoint'),
     'rank1': ('compare_persona_checkpoints.py', 'rank1', '--rank1-checkpoint'),
@@ -201,7 +218,7 @@ PRIOR_RESULTS = Path('data/experiments/persona_v64_comparison/20261021')
 CLEANUP = Path('data/experiments/persona_vectors_cleanup')
 ARCHIVE_HASHES = {
     'data_preparation_legacy_scripts.tar.gz': '9120840d382b767dc8816a4af24cce9badd4ff49c66ac0b9235d83c5bcc99235',
-    'training_legacy_scripts.tar.gz': 'ec0061a5eeba75fa69cc5b91c6aee3e1309201f565d4045f061ae4a3021c4eb5',
+    'training_legacy_scripts.tar.gz': '888d76ec8f9eda46ec77e6a65f6bcaee6e95b6f75473a6281d37c97c69143092',
     'evaluation_legacy_scripts.tar.gz': 'e3adaad8c0855ed72b9cf7e7fe006f35baa3903a3fb6de6819dbf90e70afcf4f',
     'verification_legacy_scripts.tar.gz': 'cb162c1350945fc245177d442f2521bbef0364bb6f70e25188063b55692ef7bd',
 }
@@ -268,6 +285,7 @@ def main(argv=None):
     generation.add_argument('--triples-root', required=True, type=Path)
     generation.add_argument('--checkpoint', required=True, type=Path)
     generation.add_argument('--output', required=True, type=Path)
+    generation.add_argument('--fixed-alpha', type=float, help='Prespecified test alpha for v8-all')
     generation.add_argument('--selection-from', type=Path, help='Scored validation directory for test')
     generation.add_argument('--device', default='cuda:0')
     score = stages.add_parser('score', help='Aggregate supplied manual_scores.jsonl')
@@ -294,12 +312,17 @@ def main(argv=None):
         return
 
     if args.stage == 'generate':
-        if (args.phase == 'test') != (args.selection_from is not None):
+        if args.fixed_alpha is not None:
+            if args.method != 'v8-all' or args.phase != 'test' or args.selection_from:
+                parser.error('--fixed-alpha requires v8-all test without --selection-from')
+        elif (args.phase == 'test') != (args.selection_from is not None):
             parser.error('Specify --selection-from for test only')
         script, model_key, checkpoint_flag = GENERATORS[args.method]
         options = ['--phase', args.phase, '--data-root', args.data_root, '--triples-root',
                    args.triples_root, '--output', args.output, '--device', args.device,
                    '--models', model_key, checkpoint_flag, args.checkpoint]
+        if args.fixed_alpha is not None:
+            options.extend(['--fixed-alpha', str(args.fixed_alpha)])
         if args.selection_from is not None:
             options.extend(['--selection-from', args.selection_from])
     elif args.stage == 'score':

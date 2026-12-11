@@ -85,20 +85,9 @@ class FocusedSteeringModule(SteeringIntervention):
     def __init__(self, config: FocusedSteeredModelConfig, embed_dim: int):
         super().__init__()
         self.config = config
-        if config.steering_rank == 1:
-            self.steering_proj = torch.nn.Linear(
-                embed_dim, 1, bias=False, dtype=config.dtype
-            )
-        elif config.steering_rank == 2:
-            # A^T: R^d -> R^2; B: R^2 -> R^d. No bias keeps z = BA^T h_t.
-            self.steering_down = torch.nn.Linear(
-                embed_dim, 2, bias=False, dtype=config.dtype
-            )
-            self.steering_up = torch.nn.Linear(
-                2, embed_dim, bias=False, dtype=config.dtype
-            )
-        else:
-            raise ValueError("steering_rank must be 1 or 2")
+        if config.steering_rank != 1:
+            raise ValueError("Focused steering requires steering_rank=1")
+        self.steering_proj = torch.nn.Linear(embed_dim, 1, bias=False, dtype=config.dtype)
         self.steering_location_fit_proj = torch.nn.Linear(
             embed_dim, 1, bias=config.use_location_bias, dtype=config.dtype
         )
@@ -184,17 +173,12 @@ class FocusedSteeringModule(SteeringIntervention):
             steering_coefficients,
             torch.zeros_like(steering_coefficients),
         )
-        if self.config.steering_rank == 1:
-            steering_vector = self.steering_proj.weight.squeeze()
-            steering_delta = einops.einsum(
-                steering_coefficients.squeeze(-1),
-                steering_vector,
-                "batch seq, embed_dim -> batch seq embed_dim",
-            )
-        else:
-            steering_delta = steering_coefficients * self.steering_up(
-                self.steering_down(hidden_states)
-            )
+        steering_vector = self.steering_proj.weight.squeeze()
+        steering_delta = einops.einsum(
+            steering_coefficients.squeeze(-1),
+            steering_vector,
+            "batch seq, embed_dim -> batch seq embed_dim",
+        )
         new_hidden_states = hidden_states + steering_delta
 
         # During training we compute a regularization loss to encourage the location_fit to sum to at least 1 over the sequence
@@ -273,11 +257,6 @@ class FocusedSteeredModel(SteeredModelBase):
             info["biases"] = [round(bias.item(), 4) for bias in biases]
         steering_vector_norms = [
             torch.norm(module.steering_proj.weight).item()
-            if self.config.steering_rank == 1
-            else torch.sqrt(torch.sum(
-                (module.steering_up.weight.T @ module.steering_up.weight)
-                * (module.steering_down.weight @ module.steering_down.weight.T)
-            )).item()
             for module in steering_modules
         ]
         info["steering_vector_norms"] = [
